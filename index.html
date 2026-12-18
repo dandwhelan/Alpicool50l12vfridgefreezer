@@ -219,7 +219,7 @@ select{background:var(--bg-input); color:var(--text-main); border:1px solid var(
         </div>
         
         <!-- Freezer (Right) -->
-        <div class="zone-card">
+        <div class="zone-card" id="f-R-zone">
           <div class="zone-title">Freezer</div>
           <div class="stepper-vertical">
             <button class="step-btn" id="f-R-up">+</button>
@@ -242,6 +242,7 @@ select{background:var(--bg-input); color:var(--text-main); border:1px solid var(
       <div class="row"><div class="lab">Temperature unit</div><div class="seg" id="f-seg-unit"><button data-v="0">°C</button><button data-v="1">°F</button></div></div>
       <div class="row"><div class="lab">Keypad lock</div><label class="switch"><input type="checkbox" id="f-sw-lock"><span class="slide"></span></label></div>
       <div class="row"><div class="lab">Run mode</div><div class="seg" id="f-seg-zone"><button data-v="0">Max</button><button data-v="1">Eco</button></div></div>
+      <div class="row"><div class="lab">Reconnect on app open<small>Uses the last fridge you connected to. Some Chrome builds also need chrome://flags/#enable-web-bluetooth-new-permissions-backend.</small></div><label class="switch"><input type="checkbox" id="f-sw-auto"><span class="slide"></span></label></div>
     </div>
 
     <div class="card">
@@ -285,7 +286,7 @@ select{background:var(--bg-input); color:var(--text-main); border:1px solid var(
       <div class="row"><div class="lab">Silent charging</div><label class="switch"><input type="checkbox" id="p-silent"><span class="slide"></span></label></div>
       <div class="row" style="display:block">
         <div class="lab" style="display:flex;justify-content:space-between">Charge limit (max SoC)<span id="p-cl-val">100%</span></div>
-        <input type="range" class="slider" id="p-charge-limit" min="50" max="100" value="100" step="1">
+        <input type="range" class="slider" id="p-charge-limit" min="60" max="100" value="100" step="10">
       </div>
       <div class="row" style="display:block">
         <div class="lab" style="display:flex;justify-content:space-between">Discharge limit (min SoC)<span id="p-dl-val">10%</span></div>
@@ -294,10 +295,10 @@ select{background:var(--bg-input); color:var(--text-main); border:1px solid var(
 
       <details>
         <summary>Advanced timers</summary>
-        <div class="row"><div class="lab">AC standby</div><select id="p-ac-standby"><option value="0">Never</option><option value="480">8h</option><option value="960">16h</option><option value="1440">24h</option></select></div>
-        <div class="row"><div class="lab">DC standby</div><select id="p-dc-standby"><option value="0">Never</option><option value="480">8h</option><option value="960">16h</option><option value="1440">24h</option></select></div>
-        <div class="row"><div class="lab">USB standby</div><select id="p-usb-standby"><option value="0">Never</option><option value="180">3m</option><option value="300">5m</option><option value="600">10m</option><option value="1800">30m</option></select></div>
-        <div class="row"><div class="lab">Screen timeout</div><select id="p-screen-timeout"><option value="0">Never</option><option value="180">3m</option><option value="300">5m</option><option value="600">10m</option><option value="1800">30m</option></select></div>
+        <div class="row"><div class="lab">AC standby</div><select id="p-ac-standby"><option value="0">Never</option><option value="60">1h</option><option value="480">8h</option><option value="960">16h</option><option value="1440">24h</option></select></div>
+        <div class="row"><div class="lab">DC standby</div><select id="p-dc-standby"><option value="0">Never</option><option value="60">1h</option><option value="480">8h</option><option value="960">16h</option><option value="1440">24h</option></select></div>
+        <div class="row"><div class="lab">USB standby</div><select id="p-usb-standby"><option value="0">Never</option><option value="5">5m</option><option value="10">10m</option><option value="30">30m</option><option value="60">1h</option><option value="120">2h</option><option value="480">8h</option><option value="600">10h</option></select></div>
+        <div class="row"><div class="lab">Screen timeout</div><select id="p-screen-timeout"><option value="0">Never</option><option value="60">1m</option><option value="180">3m</option><option value="300">5m</option><option value="600">10m</option><option value="1800">30m</option><option value="3600">1h</option><option value="7200">2h</option><option value="14400">4h</option></select></div>
         <div class="row" style="display:block">
           <div class="lab">Whole-unit idle shutdown</div>
           <div class="dangerbox" style="margin:8px 0">⚠️ Never set this to 0 — writing 0 to register 68 has <b>permanently bricked</b> units. This control only offers safe values.</div>
@@ -410,11 +411,16 @@ const Fridge = (()=>{
         WRITE  ='00001235-0000-1000-8000-00805f9b34fb',
         NOTIFY ='00001236-0000-1000-8000-00805f9b34fb';
   const CMD={BIND:0x00,QUERY:0x01,SET:0x02,RESET:0x04,SET_LEFT:0x05,SET_RIGHT:0x06};
-  const PREFIX=['A1-','AK1-','AK2-','AK3-','WT-','K25','BC','Alpicool','CF','CX','NX','EK','T36','Brass'];
+  const PREFIX=['A1-','MF-','AK1-','AK2-','AK3-','WT-','K25','BC','Alpicool','CF','CX','NX','EK','T36','Brass'];
 
   let dev=null,writeCh=null,notifyCh=null,connected=false,poll=null;
-  let busy=Promise.resolve(), lastStatus=null, lastPayload=null, settings=null, snapshot=null, sizeLogged=false;
+  let busy=Promise.resolve(), pending=0, lastStatus=null, lastPayload=null, snapshot=null, sizeLogged=false;
   let byteChangeAt=null; // per-index ms timestamp of last observed change, for on-site liveness debugging
+  let lastRxAt=0, stale=false, userDisconnect=false, reconnectTimer=null, reconnectTries=0;
+  const STALE_MS=8000, RECONNECT_MAX=6;
+  const SAVED_ID='van-fridge-id', AUTO_KEY='van-fridge-auto';
+  let setupGen=0, pendL=null, pendR=null;
+  class Superseded extends Error {}
 
   function buildFrame(payload){
     const len=payload.length+2, body=[0xFE,0xFE,len,...payload];
@@ -460,7 +466,7 @@ const Fridge = (()=>{
       for(let i=18;i<26;i++) out.push(q[i]);
       out.push(q[29]??0, q[28]??0);
     }
-    if(model>=9) out.push(q[27]??0,q[30]??0,q[33]??0,0,0,0,0,0,0);
+    if(model>=9) out.push(q[27]??0,q[31]??0,q[33]??0,0,0,0,0,0,0);
     else if(model!==1) out.push(0);
     return out;
   }
@@ -475,6 +481,7 @@ const Fridge = (()=>{
   }
   // Fridge needs 20-byte writes (default MTU); it reassembles by the LEN byte.
   function send(payload){
+    pending++;
     busy=busy.then(async ()=>{
       if(!writeCh) return;
       const f=buildFrame(payload);
@@ -485,7 +492,7 @@ const Fridge = (()=>{
         }
       }catch(e){ log('er','Fridge TX FAILED: '+e.message); }
       await sleep(160);
-    });
+    }).finally(()=>{ pending--; });
     return busy;
   }
   // Notifications >20 bytes arrive in pieces: buffer until 3+LEN bytes are in.
@@ -498,66 +505,153 @@ const Fridge = (()=>{
     for(;;){
       while(rxBuf.length>=2 && !(rxBuf[0]===0xFE&&rxBuf[1]===0xFE)) rxBuf.shift();
       if(rxBuf.length<3) return;
-      const total=rxBuf[2]+3; if(rxBuf.length<total) return;
-      const frame=Uint8Array.from(rxBuf.splice(0,total));
-      handleFrame(new DataView(frame.buffer));
+      const total=rxBuf[2]+3;
+      if(total<6 || total>64){ rxBuf.shift(); continue; }
+      if(rxBuf.length<total){ if(rxBuf.length>128) rxBuf=[]; return; }
+      const frame=Uint8Array.from(rxBuf.slice(0,total));
+      if(!handleFrame(new DataView(frame.buffer))){ rxBuf.shift(); continue; }
+      rxBuf.splice(0,total);
     }
   }
   function handleFrame(v){
-    const f=parseFrame(v); if(!f) return;
-    if(!f.ok){ log('er','  ↳ fridge checksum mismatch'); return; }
+    const f=parseFrame(v); if(!f) return false;
+    if(!f.ok){ log('er','  ↳ fridge checksum mismatch'); return false; }
     const full=(f.cmd===CMD.QUERY||f.cmd===CMD.SET||f.cmd===CMD.SET_RIGHT) && f.payload.length>=18;
     if(full){
+      const now=Date.now(), prev=lastPayload;
+      if(!byteChangeAt) byteChangeAt=[];
+      for(let i=0;i<f.payload.length;i++) if(prev&&prev[i]!==f.payload[i]) byteChangeAt[i]=now;
+      lastRxAt=now;
+      if(stale){ stale=false; setState('on',dev&&dev.name||'Connected'); }
       lastPayload=f.payload; lastStatus=parseStatus(f.payload);
+      // A status queued before a setpoint write still carries the old target; hold the pending one
+      // until the fridge reports it (or 3 s pass) so fast taps don't step from a stale value.
+      const hold=(pend,key)=>{ if(!pend) return null; if(lastStatus[key]===pend.t||now>pend.until) return null; lastStatus[key]=pend.t; return pend; };
+      pendL=hold(pendL,'L_target'); pendR=hold(pendR,'R_target');
       if(!sizeLogged){ log('in',`  ↳ status payload = ${f.payload.length} bytes · ${lastStatus.dual?'dual':'single'}-zone · model ${lastStatus.model}`); sizeLogged=true; }
       updateUI(); renderBytes();
     } else {
       log('in',`  ↳ fridge replied to cmd 0x${f.cmd.toString(16).padStart(2,'0')} (accepted)`);
     }
+    return true;
   }
   async function connect(all){
     if(!navigator.bluetooth){ alert('Web Bluetooth not available. Use Chrome/Edge, or Bluefy on iOS.'); return; }
+    cancelReconnect(); setupGen++;
     try{
       const optionalServices=[SERVICE,0xffe0,0xfff0,0x1800,0x180a,0x180f];
       const opts=all?{acceptAllDevices:true,optionalServices}:{filters:PREFIX.map(p=>({namePrefix:p})),optionalServices};
       log('in','Fridge: requesting device…');
-      dev=await navigator.bluetooth.requestDevice(opts);
-      dev.addEventListener('gattserverdisconnected',onDisc);
-      setState('warn','Connecting…');
-      const server=await dev.gatt.connect();
-      await discoverGatt(server);
-      const svc=await server.getPrimaryService(SERVICE);
-      writeCh=await svc.getCharacteristic(WRITE);
-      notifyCh=await svc.getCharacteristic(NOTIFY);
-      await notifyCh.startNotifications();
-      notifyCh.addEventListener('characteristicvaluechanged',onNotify);
-      connected=true; sizeLogged=false; rxBuf=[]; setState('on',dev.name||'Connected'); enable(true);
-      const wp=Object.entries(writeCh.properties).filter(([,v])=>v).map(([k])=>k).join(',');
-      log('in','Fridge connected: '+(dev.name||'device')+' · write char ['+wp+']');
-      await send([CMD.QUERY]);
-      // removed automatic CMD.BIND as it interrupts pairing on dual-zone models
-      poll=setInterval(()=>{ if(connected) send([CMD.QUERY]); },2000);
+      const d=await navigator.bluetooth.requestDevice(opts);
+      if(dev) dev.removeEventListener('gattserverdisconnected',onDisc);
+      if(dev!==d){ lastStatus=lastPayload=snapshot=null; }
+      dev=d; dev.addEventListener('gattserverdisconnected',onDisc);
+      userDisconnect=false;
+      await setup();
     }catch(e){
+      if(e instanceof Superseded) return;
       log('er','Fridge connect: '+e.message);
       if(e.name==='NotFoundError' && !all && confirm('No Alpicool device chosen. Show ALL Bluetooth devices?')) return connect(true);
-      setState('','Fridge disconnected');
+      userDisconnect=true; cancelReconnect(); teardown(); setState('','Fridge disconnected');
     }
   }
-  function onDisc(){ connected=false; if(poll){clearInterval(poll);poll=null;} writeCh=notifyCh=null; byteChangeAt=null; setState('','Fridge disconnected'); enable(false); log('er','Fridge disconnected.'); }
-  function disconnect(){ if(poll){clearInterval(poll);poll=null;} try{ if(dev&&dev.gatt.connected) dev.gatt.disconnect(); }catch(_){} onDisc(); }
+  // A tap can start a new setup while a background one is still awaiting; the older one must stand down.
+  async function setup(background=false){
+    const gen=++setupGen, live=()=>{ if(gen!==setupGen) throw new Superseded('superseded'); };
+    setState('warn','Connecting…');
+    if(background) await awaitAdvert(); live();
+    const server=await dev.gatt.connect(); live();
+    await discoverGatt(server); live();
+    const svc=await server.getPrimaryService(SERVICE); live();
+    const w=await svc.getCharacteristic(WRITE), n=await svc.getCharacteristic(NOTIFY); live();
+    n.addEventListener('characteristicvaluechanged',onNotify);
+    try{ await n.startNotifications(); live(); }catch(e){ n.removeEventListener('characteristicvaluechanged',onNotify); throw e; }
+    writeCh=w; notifyCh=n;
+    try{ localStorage.setItem(SAVED_ID,dev.id); }catch(_){}
+    connected=true; sizeLogged=false; rxBuf=[]; stale=false; lastRxAt=Date.now(); reconnectTries=0;
+    setState('on',dev.name||'Connected'); enable(true);
+    const wp=Object.entries(writeCh.properties).filter(([,v])=>v).map(([k])=>k).join(',');
+    log('in','Fridge connected: '+(dev.name||'device')+' · write char ['+wp+']');
+    // No automatic CMD.BIND: it interrupts pairing on dual-zone models (PROTOCOL.md §1).
+    await send([CMD.QUERY]);
+    if(poll) clearInterval(poll);
+    poll=setInterval(tick,2000);
+  }
+  function tick(){
+    if(!connected) return;
+    if(pending<2) send([CMD.QUERY]);
+    if(!stale && Date.now()-lastRxAt>STALE_MS){ stale=true; setState('warn','No data from fridge — values may be out of date'); }
+  }
+  function teardown(){
+    connected=false; if(poll){clearInterval(poll);poll=null;}
+    if(notifyCh) notifyCh.removeEventListener('characteristicvaluechanged',onNotify);
+    writeCh=notifyCh=null; rxBuf=[]; stale=false; enable(false);
+  }
+  function onDisc(){
+    const was=connected||!!reconnectTimer;
+    teardown(); byteChangeAt=null;
+    if(userDisconnect || !dev){ setState('','Fridge disconnected'); log('in','Fridge disconnected.'); return; }
+    if(was) log('er','Fridge link dropped.');
+    scheduleReconnect();
+  }
+  function scheduleReconnect(){
+    if(reconnectTimer) return;
+    if(reconnectTries>=RECONNECT_MAX){ setState('','Fridge disconnected — tap Connect'); log('er','Fridge: gave up reconnecting.'); return; }
+    const wait=Math.min(30000,2000*2**reconnectTries++);
+    reconnectTimer=setTimeout(async ()=>{
+      reconnectTimer=null;
+      if(userDisconnect||!dev) return;
+      try{ log('in',`Fridge: reconnect attempt ${reconnectTries}…`); await setup(true); }
+      catch(e){ if(e instanceof Superseded) return; log('er','Fridge reconnect: '+e.message); teardown(); scheduleReconnect(); }
+    },wait);
+    setState('warn',`Reconnecting in ${Math.round(wait/1000)} s…`);
+  }
+  // Chrome on Android often cannot connect to a getDevices()-restored device until it has
+  // seen an advertisement; watchAdvertisements may be unsupported, so failure means "just try".
+  async function awaitAdvert(){
+    if(!dev||!dev.watchAdvertisements) return;
+    const ac=new AbortController();
+    try{
+      await Promise.race([
+        new Promise((res,rej)=>{ dev.addEventListener('advertisementreceived',res,{once:true}); dev.watchAdvertisements({signal:ac.signal}).catch(rej); }),
+        sleep(8000)]);
+    }catch(_){}
+    finally{ ac.abort(); }
+  }
+  // Reconnect to the last fridge on app open, without the chooser.
+  async function autoConnect(){
+    if(localStorage.getItem(AUTO_KEY)==='0') return;
+    const id=localStorage.getItem(SAVED_ID);
+    if(!id||!navigator.bluetooth||!navigator.bluetooth.getDevices) return;
+    let d;
+    try{ d=(await navigator.bluetooth.getDevices()).find(x=>x.id===id); }catch(_){ return; }
+    if(!d){ log('in','Fridge: saved fridge not granted to this browser — tap Connect once.'); return; }
+    if(dev||connected) return;
+    dev=d; dev.addEventListener('gattserverdisconnected',onDisc); userDisconnect=false;
+    log('in','Fridge: reconnecting to saved '+(d.name||'fridge')+'…');
+    try{ await setup(true); }
+    catch(e){ if(e instanceof Superseded) return; log('er','Fridge auto-connect: '+e.message); teardown(); scheduleReconnect(); }
+  }
+  function cancelReconnect(){ if(reconnectTimer){ clearTimeout(reconnectTimer); reconnectTimer=null; } reconnectTries=0; }
+  function disconnect(){
+    userDisconnect=true; cancelReconnect();
+    try{ if(dev&&dev.gatt.connected) dev.gatt.disconnect(); }catch(_){}
+    teardown(); setState('','Fridge disconnected');
+  }
 
   /* commands */
-  const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+  const inRange=(t,lo,hi)=>(lo!=null&&hi!=null&&lo<=hi)?clamp(t,lo,hi):t;
   async function setLeftTarget(t){
-    const st=lastStatus; if(st&&st.L_min!=null) t=clamp(t,st.L_min,st.L_max);
+    const st=lastStatus; if(st) t=inRange(t,st.L_min,st.L_max);
+    if(st){ st.L_target=t; pendL={t,until:Date.now()+3000}; updateUI(); }
     await send([CMD.SET_LEFT, u8(t)]);
-    if(lastStatus) lastStatus.L_target=t;
     await send([CMD.QUERY]);
   }
   async function setRightTarget(t){
-    const st=lastStatus; if(st&&st.dual) t=clamp(t,st.R_min,st.R_max);
+    const st=lastStatus; if(!st||!st.dual) return;
+    t=inRange(t,st.R_min,st.R_max);
+    st.R_target=t; pendR={t,until:Date.now()+3000}; updateUI();
     await send([CMD.SET_RIGHT, u8(t)]);
-    if(lastStatus) lastStatus.R_target=t;
     await send([CMD.QUERY]);
   }
   const stepLeft =d=>lastStatus&&setLeftTarget(lastStatus.L_target+d);
@@ -578,8 +672,9 @@ const Fridge = (()=>{
   function setState(state,text){
     setDot($('f-dot'),state); $('f-text').textContent=text;
     setDot($('h-fridge-dot'),state); $('h-fridge-meta').textContent='Alpicool · '+(state==='on'?'connected':(state==='warn'?'connecting…':'not connected'));
-    $('f-connect').textContent=connected?'Disconnect':'Connect';
-    $('h-fridge-btn').textContent=connected?'Disconnect':'Connect';
+    const live=connected||!!reconnectTimer;
+    $('f-connect').textContent=live?'Disconnect':'Connect';
+    $('h-fridge-btn').textContent=live?'Disconnect':'Connect';
   }
   function enable(on){
     $('f-control-card').classList.toggle('disabled-overlay',!on);
@@ -591,14 +686,15 @@ const Fridge = (()=>{
     const u=st.unit==='F'?'°F':'°C'; $('f-L-unit').textContent=u; $('f-R-unit').textContent=u;
     if(st.L_current!=null) $('f-L-current').textContent=st.L_current;
     if(st.L_target!=null) $('f-L-target').textContent=st.L_target;
-    if(st.R_current!=null) $('f-R-current').textContent=st.R_current;
+    $('f-R-zone').style.display=st.dual?'':'none';
+    $('f-R-current').textContent=st.R_current??'--';
     if(st.R_target!=null) $('f-R-target').textContent=st.R_target;
     
     $('f-sw-power').textContent=st.powered?'Power ON':'Power OFF'; 
     $('f-sw-power').style.color=st.powered?'var(--good)':'var(--text-main)';
     $('f-sw-lock').checked=!!st.locked;
     setSeg('f-seg-zone',st.runMode); setSeg('f-seg-batt',st.battSaver); setSeg('f-seg-unit',st.unit==='F'?1:0);
-    $('h-fridge-meta').textContent=`Alpicool · ${st.L_current??'?'}° / ${st.R_current??'?'}° · ${st.volts!=null?st.volts.toFixed(1)+' V':''}`;
+    $('h-fridge-meta').textContent=`Alpicool · ${st.L_current??'?'}°${st.dual?` / ${st.R_current??'?'}°`:''}${st.volts!=null?' · '+st.volts.toFixed(1)+' V':''}${stale?' · stale':''}`;
   }
   function renderBytes(){
     const p=lastPayload; if(!p) return;
@@ -615,7 +711,7 @@ const Fridge = (()=>{
   }
   function setSeg(id,v){ document.querySelectorAll('#'+id+' button').forEach(b=>b.classList.toggle('active',Number(b.dataset.v)===Number(v))); }
 
-  return { connect, disconnect, isConnected:()=>connected, setLeftTarget, setRightTarget, stepLeft, stepRight, setByte, setUnit,
+  return { connect, disconnect, autoConnect, isConnected:()=>connected||!!reconnectTimer, isPowered:()=>!!(lastStatus&&lastStatus.powered), setLeftTarget, setRightTarget, stepLeft, stepRight, setByte, setUnit,
            bind:()=>send([CMD.BIND]), sendRaw:bytes=>send(bytes), snapshot:()=>{ if(lastPayload){snapshot=Uint8Array.from(lastPayload); renderBytes(); log('in','Fridge snapshot taken.');} },
            clearSnap:()=>{ snapshot=null; renderBytes(); }, hasStatus:()=>!!lastStatus };
 })();
@@ -631,12 +727,12 @@ const Power = (()=>{
   const READ_STATUS  =[0x11,0x04,0x00,0x00,0x00,0x50];   // +CRC -> poll every 2s
   const READ_SETTINGS=[0x11,0x03,0x00,0x00,0x00,0x50];   // +CRC -> once on connect
   // Allowed write values (firmware does NOT validate — enforce here).
-  const SAFE={20:{min:1,max:20},24:[0,1],25:[0,1],26:[0,1],27:[0,1,2,3],57:[0,1],
-              59:[0,180,300,600,1800],60:[0,480,960,1440],61:[0,480,960,1440],62:[0,180,300,600,1800],
-              63:{min:0,max:1440},66:{min:0,max:1000},67:{min:0,max:1000},68:[5,10,30,60,480],13:[1,2,3,4,5],64:[1]};
+  const SAFE={20:{min:3,max:20},24:[0,1],25:[0,1],26:[0,1],27:[0,1,2,3],57:[0,1],
+              59:[0,5,10,30,60,120,480,600],60:[0,60,480,960,1440],61:[0,60,480,960,1440],62:[0,60,180,300,600,1800,3600,7200,14400],
+              63:{min:0,max:1440},66:{min:0,max:1000},67:[600,700,800,900,1000],68:[5,10,30,60,480],13:[1,2,3,4,5],64:[1]};
 
   let dev=null,writeCh=null,notifyCh=null,connected=false,poll=null;
-  let busy=Promise.resolve(), regs=[], settings=[];
+  let busy=Promise.resolve(), regs=[], settings=[], settingsDue=0;
 
   function withCRC(payload){ const c=crc16(payload); return new Uint8Array([...payload,(c>>8)&0xFF,c&0xFF]); }
   function send(bytes){
@@ -659,6 +755,7 @@ const Power = (()=>{
     return send(withCRC([0x11,0x06,(reg>>8)&0xFF,reg&0xFF,(val>>8)&0xFF,val&0xFF]));
   }
   function getReg(i){ return regs[i]||0; }
+  function getSet(i){ return settings[i]||0; }
 
   function parsePacket(view){
     const n=view.byteLength; if(n<8) return null;
@@ -671,8 +768,9 @@ const Power = (()=>{
     const bytes=new Uint8Array(v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength));
     if(bytes.length<=24) log('rx','P← '+hex(bytes));   // skip noisy full dumps in the log
     const p=parsePacket(v); if(!p) return;
-    if(p.opcode===0x03){ settings=p.regs; }
-    else { regs=p.regs; updateUI(); renderRegs(); }
+    if(p.opcode===0x03){ settings=p.regs; updateUI(); }
+    else if(p.opcode===0x04){ regs=p.regs; updateUI(); renderRegs(); }
+    else if(p.opcode===0x06) settingsDue=0;
   }
   async function connect(all){
     if(!navigator.bluetooth){ alert('Web Bluetooth not available. Use Chrome/Edge, or Bluefy on iOS.'); return; }
@@ -691,9 +789,14 @@ const Power = (()=>{
       notifyCh=await svc.getCharacteristic(NOTIFY);
       notifyCh.addEventListener('characteristicvaluechanged',onNotify);
       await notifyCh.startNotifications();
-      connected=true; setState('on',dev.name||'Connected'); enable(true);
+      regs=[]; settings=[]; connected=true; setState('on',dev.name||'Connected'); enable(true);
       log('in','Power connected: '+(dev.name||'device'));
-      poll=setInterval(()=>{ if(connected) send(withCRC(READ_STATUS)); },2000);
+      poll=setInterval(()=>{
+        if(!connected) return;
+        send(withCRC(settingsDue--<=0?READ_SETTINGS:READ_STATUS));
+        if(settingsDue<0) settingsDue=15;
+      },2000);
+      settingsDue=15;
       await send(withCRC(READ_STATUS));
       await sleep(500);
       await send(withCRC(READ_SETTINGS));
@@ -737,11 +840,16 @@ const Power = (()=>{
     $('p-state').textContent=state;
     // outputs (live, from reg41 bits)
     $('p-ac').checked=!!(flags&2048); $('p-dc').checked=!!(flags&1024); $('p-usb').checked=!!(flags&512);
-    setSeg('p-led',getReg(27)); setSeg('p-charge',getReg(13));
-    $('p-silent').checked=!!getReg(57);
-    const cl=Math.round(getReg(67)/10), dl=Math.round(getReg(66)/10);
-    if(document.activeElement!==$('p-charge-limit')){ $('p-charge-limit').value=cl; $('p-cl-val').textContent=cl+'%'; }
-    if(document.activeElement!==$('p-discharge-limit')){ $('p-discharge-limit').value=dl; $('p-dl-val').textContent=dl+'%'; }
+    if(settings.length){
+      setSeg('p-led',getSet(27)); setSeg('p-charge',getSet(13));
+      $('p-silent').checked=getSet(57)===1;
+      const cl=Math.round(getSet(67)/10), dl=Math.round(getSet(66)/10);
+      if(document.activeElement!==$('p-charge-limit')){ $('p-charge-limit').value=cl; $('p-cl-val').textContent=cl+'%'; }
+      if(document.activeElement!==$('p-discharge-limit')){ $('p-discharge-limit').value=dl; $('p-dl-val').textContent=dl+'%'; }
+      for(const [id,r] of [['p-ac-standby',60],['p-dc-standby',61],['p-usb-standby',59],['p-screen-timeout',62]]){
+        const el=$(id); if(document.activeElement!==el && [...el.options].some(o=>Number(o.value)===getSet(r))) el.value=String(getSet(r));
+      }
+    }
     $('h-power-meta').textContent=`Fossibot · ${soc.toFixed(0)}% · ${charging?'+'+inW:'-'+outW}W`;
   }
   function renderRegs(){
@@ -768,13 +876,16 @@ $('f-L-up').onclick   =()=>Fridge.stepLeft(1);
 $('f-L-down').onclick =()=>Fridge.stepLeft(-1);
 $('f-R-up').onclick   =()=>Fridge.stepRight(1);
 $('f-R-down').onclick =()=>Fridge.stepRight(-1);
-$('f-sw-power').onclick  =()=>{ const p=$('f-sw-power').textContent.includes('ON')?0:1; Fridge.setByte(1,p); };
+$('f-sw-power').onclick  =()=>Fridge.setByte(1,Fridge.isPowered()?0:1);
 $('f-sw-lock').onchange   =e=>Fridge.setByte(0,e.target.checked?1:0);
 // Run mode (status idx2): 0 = Max, 1 = Eco.
 document.querySelectorAll('#f-seg-zone button').forEach(b=>b.onclick=()=>Fridge.setByte(2,Number(b.dataset.v)));
 document.querySelectorAll('#f-seg-batt button').forEach(b=>b.onclick=()=>Fridge.setByte(3,Number(b.dataset.v)));
 document.querySelectorAll('#f-seg-unit button').forEach(b=>b.onclick=()=>Fridge.setUnit(b.dataset.v==='1'));
 $('f-bind').onclick=()=>Fridge.bind();
+$('f-sw-auto').checked=localStorage.getItem('van-fridge-auto')!=='0';
+$('f-sw-auto').onchange=e=>localStorage.setItem('van-fridge-auto',e.target.checked?'1':'0');
+Fridge.autoConnect();
 $('f-connect').onclick=()=>Fridge.isConnected()?Fridge.disconnect():Fridge.connect(false);
 $('h-fridge-btn').onclick=()=>Fridge.isConnected()?Fridge.disconnect():Fridge.connect(false);
 $('f-settings-btn').onclick=()=>{ showView('fridge-settings'); };
@@ -813,7 +924,7 @@ setRawHint();
 $('raw-send-btn').onclick=()=>{
   const txt=$('raw-input').value.trim(); if(!txt) return;
   const bytes=txt.split(/[\s,]+/).filter(Boolean).map(h=>parseInt(h,16));
-  if(bytes.some(isNaN)){ log('er','Invalid hex'); return; }
+  if(bytes.some(b=>isNaN(b)||b<0||b>255)){ log('er','Invalid hex (each byte 00–ff)'); return; }
   if(rawTarget==='fridge') Fridge.sendRaw(bytes);
   else { if(bytes.length>=4 && bytes[1]===0x06 && bytes[2]===0 && bytes[3]===68 && bytes[4]===0 && bytes[5]===0){ log('er','BLOCKED: reg 68 = 0 can brick the device.'); return; } Power.sendRawNoCRC(crcAppend(bytes)); }
 };
