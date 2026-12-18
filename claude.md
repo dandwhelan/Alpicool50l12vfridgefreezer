@@ -46,6 +46,15 @@ notify `1236`). **Full, verified details are in [`PROTOCOL.md`](PROTOCOL.md).** 
   against the known-good bytes in `PROTOCOL.md` (a small Node replay of the build/parse/
   reconstruct/chunk path is the fastest check — last run: 13/13).
 - **Keep it single-file and dependency-free.** No frameworks, no build tooling.
+- **End-to-end check:** `python3 -m http.server 8000` then `node test/fridge-e2e.mjs` drives the real
+  `index.html` in headless Chromium against a simulated fridge + power station (Playwright, not a
+  repo dependency). It asserts the captured power-off frame byte for byte, 20-byte chunking, no
+  auto-bind, °C↔°F conversion, auto-reconnect and the stale-data warning. Run it after any
+  `Fridge`/`Power` change; run it against `git show origin/main:index.html` to prove a bug existed.
+- **Power registers: fossibot-bluetooth is the source of truth** (its `index.html`, `PROTOCOL.md`,
+  `CLAUDE.md`). Match its register numbers, banks, units and allowed values. Output/LED/charge
+  settings live in the **settings bank (`0x1103`)**, not status (`0x1104`); reg 59 is USB standby in
+  **minutes**, reg 62 screen timeout in **seconds**.
 - **Power-station writes are safety-gated.** Respect the whitelist; `reg 68 = 0` is
   hard-blocked (it can brick the unit). Don't loosen these without a clear reason.
 - **It's food/medicine + a battery that can brick.** Be conservative; surface uncertainty in
