@@ -87,10 +87,11 @@ function stub() {
 
   Object.defineProperty(navigator, 'bluetooth', { value: {
     async requestDevice(opts) {
+      sim.chooserCalls = (sim.chooserCalls || 0) + 1;
       const names = (opts.filters || []).map(f => f.namePrefix);
       return names.includes('POWER') ? power : fridge;
     },
-    async getDevices() { return []; },
+    async getDevices() { return [fridge]; },
   } });
 }
 
@@ -120,7 +121,7 @@ await page.click('#f-L-up'); await page.click('#f-L-up');
 await page.waitForFunction(() => window.__sim.st[4] === 6, null, { timeout: 4000 }).catch(() => {});
 check('two quick + taps reach 6 °C on the fridge', (await sim(() => window.__sim.st[4])) === 6, await sim(() => window.__sim.st[4]));
 for (let i = 0; i < 5; i++) await page.click('#f-L-up');
-await page.waitForTimeout(1500);
+await page.waitForTimeout(3500);
 check('left target clamped at reported max 8', (await sim(() => window.__sim.st[4])) === 8, await sim(() => window.__sim.st[4]));
 
 await page.click('#f-R-down');
@@ -199,6 +200,19 @@ check('USB standby shows 30 min from settings reg 59', (await page.$eval('#p-usb
 await page.click('label:has(#p-ac) .slide');
 await page.waitForTimeout(200);
 check('write echo does not zero the dashboard', (await text('p-soc')) === '75', await text('p-soc'));
+
+// Reopen the app: the last fridge reconnects without a tap (getDevices), unless the option is off.
+await page.reload();
+await page.waitForFunction(() => window.__sim.fridgeConnects >= 1 && document.getElementById('f-L-current').textContent !== '--', null, { timeout: 6000 }).catch(() => {});
+check('reconnects to saved fridge on app open', (await sim(() => window.__sim.fridgeConnects)) >= 1 && (await text('f-L-current')) === '5', await text('f-L-current'));
+check('no chooser on auto-connect', (await sim(() => window.__sim.chooserCalls || 0)) === 0);
+await page.click('#tab-fridge');
+await page.click('#f-settings-btn');
+await page.click('label:has(#f-sw-auto) .slide');
+check('reconnect option persisted off', (await page.evaluate(() => localStorage.getItem('van-fridge-auto'))) === '0');
+await page.reload();
+await page.waitForTimeout(2500);
+check('option off: no connect on open', (await sim(() => window.__sim.fridgeConnects)) === 0 && !(await page.isChecked('#f-sw-auto')));
 
 check('no page errors', errors.length === 0, errors.join(' | '));
 await browser.close();

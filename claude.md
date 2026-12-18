@@ -51,6 +51,9 @@ notify `1236`). **Full, verified details are in [`PROTOCOL.md`](PROTOCOL.md).** 
   repo dependency). It asserts the captured power-off frame byte for byte, 20-byte chunking, no
   auto-bind, °C↔°F conversion, auto-reconnect and the stale-data warning. Run it after any
   `Fridge`/`Power` change; run it against `git show origin/main:index.html` to prove a bug existed.
+- **Fridge reconnect:** `Fridge.autoConnect()` restores the last fridge (`localStorage['van-fridge-id']`)
+  via `getDevices()` on open unless Settings › *Reconnect on app open* is off; a dropped link retries
+  with backoff. Every `setup()` carries a generation number so a tap supersedes a background attempt.
 - **Power registers: fossibot-bluetooth is the source of truth** (its `index.html`, `PROTOCOL.md`,
   `CLAUDE.md`). Match its register numbers, banks, units and allowed values. Output/LED/charge
   settings live in the **settings bank (`0x1103`)**, not status (`0x1104`); reg 59 is USB standby in

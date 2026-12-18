@@ -242,6 +242,7 @@ select{background:var(--bg-input); color:var(--text-main); border:1px solid var(
       <div class="row"><div class="lab">Temperature unit</div><div class="seg" id="f-seg-unit"><button data-v="0">°C</button><button data-v="1">°F</button></div></div>
       <div class="row"><div class="lab">Keypad lock</div><label class="switch"><input type="checkbox" id="f-sw-lock"><span class="slide"></span></label></div>
       <div class="row"><div class="lab">Run mode</div><div class="seg" id="f-seg-zone"><button data-v="0">Max</button><button data-v="1">Eco</button></div></div>
+      <div class="row"><div class="lab">Reconnect on app open<small>Uses the last fridge you connected to. Some Chrome builds also need chrome://flags/#enable-web-bluetooth-new-permissions-backend.</small></div><label class="switch"><input type="checkbox" id="f-sw-auto"><span class="slide"></span></label></div>
     </div>
 
     <div class="card">
@@ -417,6 +418,9 @@ const Fridge = (()=>{
   let byteChangeAt=null; // per-index ms timestamp of last observed change, for on-site liveness debugging
   let lastRxAt=0, stale=false, userDisconnect=false, reconnectTimer=null, reconnectTries=0;
   const STALE_MS=8000, RECONNECT_MAX=6;
+  const SAVED_ID='van-fridge-id', AUTO_KEY='van-fridge-auto';
+  let setupGen=0, pendL=null, pendR=null;
+  class Superseded extends Error {}
 
   function buildFrame(payload){
     const len=payload.length+2, body=[0xFE,0xFE,len,...payload];
@@ -520,6 +524,10 @@ const Fridge = (()=>{
       lastRxAt=now;
       if(stale){ stale=false; setState('on',dev&&dev.name||'Connected'); }
       lastPayload=f.payload; lastStatus=parseStatus(f.payload);
+      // A status queued before a setpoint write still carries the old target; hold the pending one
+      // until the fridge reports it (or 3 s pass) so fast taps don't step from a stale value.
+      const hold=(pend,key)=>{ if(!pend) return null; if(lastStatus[key]===pend.t||now>pend.until) return null; lastStatus[key]=pend.t; return pend; };
+      pendL=hold(pendL,'L_target'); pendR=hold(pendR,'R_target');
       if(!sizeLogged){ log('in',`  ↳ status payload = ${f.payload.length} bytes · ${lastStatus.dual?'dual':'single'}-zone · model ${lastStatus.model}`); sizeLogged=true; }
       updateUI(); renderBytes();
     } else {
@@ -529,7 +537,7 @@ const Fridge = (()=>{
   }
   async function connect(all){
     if(!navigator.bluetooth){ alert('Web Bluetooth not available. Use Chrome/Edge, or Bluefy on iOS.'); return; }
-    cancelReconnect();
+    cancelReconnect(); setupGen++;
     try{
       const optionalServices=[SERVICE,0xffe0,0xfff0,0x1800,0x180a,0x180f];
       const opts=all?{acceptAllDevices:true,optionalServices}:{filters:PREFIX.map(p=>({namePrefix:p})),optionalServices};
@@ -541,20 +549,25 @@ const Fridge = (()=>{
       userDisconnect=false;
       await setup();
     }catch(e){
+      if(e instanceof Superseded) return;
       log('er','Fridge connect: '+e.message);
       if(e.name==='NotFoundError' && !all && confirm('No Alpicool device chosen. Show ALL Bluetooth devices?')) return connect(true);
       userDisconnect=true; cancelReconnect(); teardown(); setState('','Fridge disconnected');
     }
   }
-  async function setup(){
+  // A tap can start a new setup while a background one is still awaiting; the older one must stand down.
+  async function setup(background=false){
+    const gen=++setupGen, live=()=>{ if(gen!==setupGen) throw new Superseded('superseded'); };
     setState('warn','Connecting…');
-    const server=await dev.gatt.connect();
-    await discoverGatt(server);
-    const svc=await server.getPrimaryService(SERVICE);
-    writeCh=await svc.getCharacteristic(WRITE);
-    notifyCh=await svc.getCharacteristic(NOTIFY);
-    notifyCh.addEventListener('characteristicvaluechanged',onNotify);
-    await notifyCh.startNotifications();
+    if(background) await awaitAdvert(); live();
+    const server=await dev.gatt.connect(); live();
+    await discoverGatt(server); live();
+    const svc=await server.getPrimaryService(SERVICE); live();
+    const w=await svc.getCharacteristic(WRITE), n=await svc.getCharacteristic(NOTIFY); live();
+    n.addEventListener('characteristicvaluechanged',onNotify);
+    try{ await n.startNotifications(); live(); }catch(e){ n.removeEventListener('characteristicvaluechanged',onNotify); throw e; }
+    writeCh=w; notifyCh=n;
+    try{ localStorage.setItem(SAVED_ID,dev.id); }catch(_){}
     connected=true; sizeLogged=false; rxBuf=[]; stale=false; lastRxAt=Date.now(); reconnectTries=0;
     setState('on',dev.name||'Connected'); enable(true);
     const wp=Object.entries(writeCh.properties).filter(([,v])=>v).map(([k])=>k).join(',');
@@ -588,10 +601,36 @@ const Fridge = (()=>{
     reconnectTimer=setTimeout(async ()=>{
       reconnectTimer=null;
       if(userDisconnect||!dev) return;
-      try{ log('in',`Fridge: reconnect attempt ${reconnectTries}…`); await setup(); }
-      catch(e){ log('er','Fridge reconnect: '+e.message); teardown(); scheduleReconnect(); }
+      try{ log('in',`Fridge: reconnect attempt ${reconnectTries}…`); await setup(true); }
+      catch(e){ if(e instanceof Superseded) return; log('er','Fridge reconnect: '+e.message); teardown(); scheduleReconnect(); }
     },wait);
     setState('warn',`Reconnecting in ${Math.round(wait/1000)} s…`);
+  }
+  // Chrome on Android often cannot connect to a getDevices()-restored device until it has
+  // seen an advertisement; watchAdvertisements may be unsupported, so failure means "just try".
+  async function awaitAdvert(){
+    if(!dev||!dev.watchAdvertisements) return;
+    const ac=new AbortController();
+    try{
+      await Promise.race([
+        new Promise((res,rej)=>{ dev.addEventListener('advertisementreceived',res,{once:true}); dev.watchAdvertisements({signal:ac.signal}).catch(rej); }),
+        sleep(8000)]);
+    }catch(_){}
+    finally{ ac.abort(); }
+  }
+  // Reconnect to the last fridge on app open, without the chooser.
+  async function autoConnect(){
+    if(localStorage.getItem(AUTO_KEY)==='0') return;
+    const id=localStorage.getItem(SAVED_ID);
+    if(!id||!navigator.bluetooth||!navigator.bluetooth.getDevices) return;
+    let d;
+    try{ d=(await navigator.bluetooth.getDevices()).find(x=>x.id===id); }catch(_){ return; }
+    if(!d){ log('in','Fridge: saved fridge not granted to this browser — tap Connect once.'); return; }
+    if(dev||connected) return;
+    dev=d; dev.addEventListener('gattserverdisconnected',onDisc); userDisconnect=false;
+    log('in','Fridge: reconnecting to saved '+(d.name||'fridge')+'…');
+    try{ await setup(true); }
+    catch(e){ if(e instanceof Superseded) return; log('er','Fridge auto-connect: '+e.message); teardown(); scheduleReconnect(); }
   }
   function cancelReconnect(){ if(reconnectTimer){ clearTimeout(reconnectTimer); reconnectTimer=null; } reconnectTries=0; }
   function disconnect(){
@@ -604,14 +643,14 @@ const Fridge = (()=>{
   const inRange=(t,lo,hi)=>(lo!=null&&hi!=null&&lo<=hi)?clamp(t,lo,hi):t;
   async function setLeftTarget(t){
     const st=lastStatus; if(st) t=inRange(t,st.L_min,st.L_max);
-    if(st){ st.L_target=t; updateUI(); }
+    if(st){ st.L_target=t; pendL={t,until:Date.now()+3000}; updateUI(); }
     await send([CMD.SET_LEFT, u8(t)]);
     await send([CMD.QUERY]);
   }
   async function setRightTarget(t){
     const st=lastStatus; if(!st||!st.dual) return;
     t=inRange(t,st.R_min,st.R_max);
-    st.R_target=t; updateUI();
+    st.R_target=t; pendR={t,until:Date.now()+3000}; updateUI();
     await send([CMD.SET_RIGHT, u8(t)]);
     await send([CMD.QUERY]);
   }
@@ -672,7 +711,7 @@ const Fridge = (()=>{
   }
   function setSeg(id,v){ document.querySelectorAll('#'+id+' button').forEach(b=>b.classList.toggle('active',Number(b.dataset.v)===Number(v))); }
 
-  return { connect, disconnect, isConnected:()=>connected||!!reconnectTimer, isPowered:()=>!!(lastStatus&&lastStatus.powered), setLeftTarget, setRightTarget, stepLeft, stepRight, setByte, setUnit,
+  return { connect, disconnect, autoConnect, isConnected:()=>connected||!!reconnectTimer, isPowered:()=>!!(lastStatus&&lastStatus.powered), setLeftTarget, setRightTarget, stepLeft, stepRight, setByte, setUnit,
            bind:()=>send([CMD.BIND]), sendRaw:bytes=>send(bytes), snapshot:()=>{ if(lastPayload){snapshot=Uint8Array.from(lastPayload); renderBytes(); log('in','Fridge snapshot taken.');} },
            clearSnap:()=>{ snapshot=null; renderBytes(); }, hasStatus:()=>!!lastStatus };
 })();
@@ -844,6 +883,9 @@ document.querySelectorAll('#f-seg-zone button').forEach(b=>b.onclick=()=>Fridge.
 document.querySelectorAll('#f-seg-batt button').forEach(b=>b.onclick=()=>Fridge.setByte(3,Number(b.dataset.v)));
 document.querySelectorAll('#f-seg-unit button').forEach(b=>b.onclick=()=>Fridge.setUnit(b.dataset.v==='1'));
 $('f-bind').onclick=()=>Fridge.bind();
+$('f-sw-auto').checked=localStorage.getItem('van-fridge-auto')!=='0';
+$('f-sw-auto').onchange=e=>localStorage.setItem('van-fridge-auto',e.target.checked?'1':'0');
+Fridge.autoConnect();
 $('f-connect').onclick=()=>Fridge.isConnected()?Fridge.disconnect():Fridge.connect(false);
 $('h-fridge-btn').onclick=()=>Fridge.isConnected()?Fridge.disconnect():Fridge.connect(false);
 $('f-settings-btn').onclick=()=>{ showView('fridge-settings'); };
