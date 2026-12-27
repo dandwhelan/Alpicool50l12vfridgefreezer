@@ -112,7 +112,7 @@ be consulted once reg 8 == 79 — never used standalone as an error indicator.
 | DC standby (min) | 61 | 0, 60, 480, 960, 1440 |
 | Screen timeout (sec) | 62 | 0, 60, 180, 300, 600, 1800, 3600, 7200, 14400 |
 | Discharge limit | 66 | 0–1000 (0.1 %) |
-| Charge limit | 67 | 0–1000 (0.1 %) |
+| Charge limit | 67 | 600, 700, 800, 900, 1000 (0.1 %) |
 | **Idle shutdown (min)** | 68 | **5, 10, 30, 60, 480 — NEVER 0** |
 | Power off now | 64 | 1 |
 
