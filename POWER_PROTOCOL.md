@@ -107,12 +107,12 @@ be consulted once reg 8 == 79 — never used standalone as an error indicator.
 | AC charge rate | 13 | 1–5 |
 | Max charge current (A) | 20 | 1–20 |
 | Silent charging | 57 | 0 / 1 |
-| USB standby (sec) | 59 | 0, 180, 300, 600, 1800 |
-| AC standby (min) | 60 | 0, 480, 960, 1440 |
-| DC standby (min) | 61 | 0, 480, 960, 1440 |
-| Screen timeout (sec) | 62 | 0, 180, 300, 600, 1800 |
+| USB standby (min) | 59 | 0, 5, 10, 30, 60, 120, 480, 600 |
+| AC standby (min) | 60 | 0, 60, 480, 960, 1440 |
+| DC standby (min) | 61 | 0, 60, 480, 960, 1440 |
+| Screen timeout (sec) | 62 | 0, 60, 180, 300, 600, 1800, 3600, 7200, 14400 |
 | Discharge limit | 66 | 0–1000 (0.1 %) |
-| Charge limit | 67 | 0–1000 (0.1 %) |
+| Charge limit | 67 | 600, 700, 800, 900, 1000 (0.1 %) |
 | **Idle shutdown (min)** | 68 | **5, 10, 30, 60, 480 — NEVER 0** |
 | Power off now | 64 | 1 |
 
