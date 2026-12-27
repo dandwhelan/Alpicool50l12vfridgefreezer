@@ -19,7 +19,7 @@ to each device over BLE.
 
 ## AI Assistant Integration
 This project provides specific guidelines and docs for AI assistants to collaborate:
-- [Claude](claude.md)
+- [Claude](CLAUDE.md)
 - [Gemini](gemini.md)
 - [Codex](codex.md)
 
