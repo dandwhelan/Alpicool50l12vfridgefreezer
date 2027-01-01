@@ -1,4 +1,4 @@
-# claude.md — guide for AI assistants working on this repo
+# CLAUDE.md — guide for AI assistants working on this repo
 
 Campervan Control is a single-file **Web Bluetooth PWA** that talks to two unrelated BLE
 devices from one phone: an **Alpicool / Brass Monkey 50 L dual-zone fridge** and a
@@ -6,15 +6,7 @@ devices from one phone: an **Alpicool / Brass Monkey 50 L dual-zone fridge** and
 modules: `Fridge` and `Power`). There is no build step — it's static files served over
 HTTPS/`localhost`.
 
-## Layout
-
-| File | What |
-|:-----|:-----|
-| `index.html` | the whole app — Home / Fridge / Fridge-settings / Power / Diagnostics |
-| `PROTOCOL.md` | **fridge** BLE protocol (verified against a real capture) |
-| `POWER_PROTOCOL.md` | power-station (Fossibot) Modbus protocol |
-| `manifest.json` · `service-worker.js` · `icon.svg` | PWA install + offline |
-| `task.md` | roadmap |
+Power-station (Fossibot) Modbus details are in [`POWER_PROTOCOL.md`](POWER_PROTOCOL.md).
 
 ## Fridge protocol — the things that bite (read before touching `Fridge`)
 
@@ -64,11 +56,3 @@ notify `1236`). **Full, verified details are in [`PROTOCOL.md`](PROTOCOL.md).** 
   the UI/log rather than showing confident-but-wrong values.
 - Use **Diagnostics → Snapshot** (raw byte table + change recorder) to confirm any uncertain
   byte offset on real hardware.
-
-## Status
-
-**Validated on the physical 50 L.** Connection/sync, the dual-zone byte map, fridge/freezer
-temp set, and the power toggle are all confirmed working on real hardware (a live session
-matched the official app). Layout re-derived from the decompiled app (see `PROTOCOL.md` §4): current
-temps are `idx14` (fridge) and `idx26` (freezer), whole degrees, in the displayed unit; `idx15` is
-battery %, `idx16/17` is supply voltage.
